@@ -1,5 +1,5 @@
 const STORAGE_KEY='treningslogg-pwa-v1';
-const APP_VERSION='2.7.6';
+const APP_VERSION='2.7.7';
 const SHOW_SPLASH_KEY='treningslogg-show-splash-v1';
 const THEME_KEY='treningslogg-theme-v1';
 const CLOUD_CONFIG_KEY='treningslogg-cloud-config-v1';
@@ -580,13 +580,62 @@ function bonusSuggestions(pid=state.currentProfileId){
   }
   return omitted;
 }
+function recentExerciseSessions(name,pid=state.currentProfileId,limit=3){
+  const key=normalizedName(name),found=[];
+  if(!key)return found;
+  const sessions=[...profileSessions(pid)].sort((a,b)=>
+    (Date.parse(b.finishedAt||b.startedAt)||0)-(Date.parse(a.finishedAt||a.startedAt)||0));
+  for(const sess of sessions){
+    const ex=(sess.exercises||[]).find(x=>normalizedName(x.name)===key&&
+      (x.sets||[]).some(st=>st.completed===true&&num(st.reps)>0));
+    if(ex){found.push({session:sess,exercise:ex});if(found.length>=limit)break;}
+  }
+  return found;
+}
+function prefillExerciseSets(ex,pid=state.currentProfileId){
+  // Kopier bare utførte sett fra siste logg for denne profilen.
+  // Forhåndsutfylte sett skal ALDRI være markert som gjennomført.
+  const prev=recentExerciseSessions(ex.name,pid,1)[0]?.exercise;
+  if(!prev)return ex;
+  const logged=(prev.sets||[]).filter(st=>st.completed===true&&num(st.reps)>0);
+  for(let i=0;i<Math.min(logged.length,ex.sets.length);i++){
+    const source=logged[i],target=ex.sets[i],type=inferredLoadType(source,prev);
+    target.reps=String(source.reps);
+    if(isBodyweightExercise(ex)){
+      target.loadType=type==='kg'?'bw':type;
+      target.weight=target.loadType==='bw'?'':String(source.weight??'');
+    }else{
+      target.loadType='kg';target.weight=String(source.weight??'');
+    }
+    target.completed=false;
+    target.rir='';
+  }
+  return ex;
+}
 function workoutExerciseFromPlan(e,origin=null){
-  return {id:uid(),sourceExerciseID:origin?.id||null,name:e.name,originalName:origin?.name||e.name,
+  const ex={id:uid(),sourceExerciseID:origin?.id||null,name:e.name,originalName:origin?.name||e.name,
     targetSets:Math.max(1,Number(e.targetSets)||3),originalTargetSets:Math.max(1,Number(origin?.targetSets??e.targetSets)||3),
     targetReps:e.targetReps||'',tempo:e.tempo||'',restSeconds:e.restSeconds??120,
     notes:e.notes||'',comment:'',alternatives:clone(e.alternatives||[]),
     bodyweight:typeof e.bodyweight==='boolean'?e.bodyweight:isBodyweightExercise(e.name),
     sets:Array.from({length:Math.max(1,Number(e.targetSets)||3)},()=>newSetForExercise(e,false))};
+  return prefillExerciseSets(ex);
+}
+function showExerciseHistory(name,pid=state.currentProfileId){
+  const entries=recentExerciseSessions(name,pid,3),m=document.querySelector('#modal'),b=document.querySelector('#modalBody');
+  if(!m||!b)return;
+  b.innerHTML=`<div class="row wrap"><h3>Historikk · ${esc(name)}</h3><button type="button" class="ghost compact" id="closeExerciseHistory">Lukk ×</button></div>
+    <p class="muted small">Tre siste gjennomføringer for ${esc(state.profiles.find(p=>p.id===pid)?.name||'profilen')}.</p>
+    ${entries.length?entries.map(({session,exercise})=>`<div class="exercise-history-entry">
+      <strong>${esc(fmtDate(session.finishedAt||session.startedAt))}</strong>
+      <span class="muted small"> · ${esc(session.name||'Treningsøkt')}</span>
+      ${exercise.sets.filter(st=>st.completed===true&&num(st.reps)>0).map((st,i)=>`<div class="history-set">Sett ${i+1}: ${esc(loadLabel(st,exercise))} × ${esc(st.reps)} reps${st.rir!==''&&st.rir!=null?` · RIR ${esc(st.rir)}`:''}</div>`).join('')}
+      ${exercise.comment?`<p class="muted small">${esc(exercise.comment)}</p>`:''}
+    </div>`).join(''):'<p class="muted">Ingen tidligere fullførte sett på denne øvelsen.</p>'}
+    <button type="button" class="ghost" id="closeExerciseHistoryBottom">Tilbake</button>`;
+  b.querySelector('#closeExerciseHistory').onclick=()=>m.close();
+  b.querySelector('#closeExerciseHistoryBottom').onclick=()=>m.close();
+  if(!m.open)m.showModal();
 }
 function openWorkoutSetup(p,extras=[]){
   if(!p)return;
@@ -922,7 +971,11 @@ function renderWorkout(){
     <div class="row wrap"><button type="button" class="ghost compact" id="giantPrev" ${giant.idx===0?'disabled':''}>← Forrige</button><button type="button" class="ghost compact" id="giantNext" ${giant.idx===giant.steps.length-1?'disabled':''}>Neste →</button></div>
     <p class="muted small">Navigering endrer bare visningen, ikke de loggede settene. Du kan bytte øvelse fra banken på kortet nedenfor.</p>
   </div>`:'';
-  el.innerHTML=`${giantPanel}${state.timer?`<div class="timer"><span>Pause</span><strong id="timerValue">0:00</strong><button class="ghost compact" id="stopTimer">Stopp</button></div>`:''}<div class="card hero"><div><span class="eyebrow">${esc(profile().name)}</span><h2>${esc(a.name)}</h2><p class="muted small">Startet ${fmtDate(a.startedAt)}</p></div><div class="right"><div class="muted small">Ekstern kg-volum</div><strong id="workoutVolume">${Math.round(volume(a)).toLocaleString('nb-NO')} kg</strong></div></div><div id="workoutExerciseList">${a.exercises.map(e=>{const sug=progressionSuggestion(e),choices=activeExerciseChoices(e),lc=lastComment(e.name),bw=isBodyweightExercise(e);return`<div class="card workout-exercise reorder-item" data-reorder-id="${e.id}" ${giant&&e.id!==giant.exercise.id?'hidden':''}><div class="row wrap"><div class="reorder-title">${giant?'':`<button type="button" class="drag-handle" aria-label="Dra for å endre rekkefølge">☰</button>`}<div><h3>${esc(e.name)}</h3><div class="meta">${esc(e.targetReps||'')}${e.tempo?` · Tempo ${esc(e.tempo)}`:''}${e.notes?` · ${esc(e.notes)}`:''}${bw?' · Kroppsvekt':''}</div></div></div>${giant?'':`<div class="actions"><button type="button" class="ghost compact" data-move-up="${e.id}" aria-label="Flytt øvelsen opp">↑</button><button type="button" class="ghost compact" data-move-down="${e.id}" aria-label="Flytt øvelsen ned">↓</button><button class="text-danger" data-remove="${e.id}">Fjern</button></div>`}</div><label class="variant">Bytt øvelse<select data-variant="${e.id}">${choices.map(x=>`<option value="${esc(x)}" ${normalizedName(x)===normalizedName(e.name)?'selected':''}>${esc(x)}</option>`).join('')}<option value="__bank__">Velg fra øvelsesbanken…</option></select></label>${lastSummary(e.name)?`<div class="last highlight">Sist: ${esc(lastSummary(e.name))}</div>`:''}${lc?`<div class="last-comment"><strong>Kommentar sist:</strong> ${esc(lc)}</div>`:''}${sug?`<div class="suggestion"><strong>${esc(sug.title)}</strong><br>${esc(sug.detail)}</div>`:''}${bw?`<div class="set-head bw"><span>#</span><span>Type</span><span>kg</span><span>reps</span><span>RIR</span><span>✓</span></div>`:`<div class="set-head"><span>#</span><span>kg</span><span>reps</span><span>RIR</span><span>✓</span></div>`}${e.sets.map((st,i)=>bw?`<div class="set-row bw" ${giant&&e.id===giant.exercise.id&&i!==giant.round-1?'hidden':''}><span>${i+1}</span><select data-e="${e.id}" data-s="${st.id}" data-k="loadType"><option value="bw" ${inferredLoadType(st,e)==='bw'?'selected':''}>KV</option><option value="bw_plus" ${inferredLoadType(st,e)==='bw_plus'?'selected':''}>+kg</option><option value="bw_assist" ${inferredLoadType(st,e)==='bw_assist'?'selected':''}>−kg</option></select><input inputmode="decimal" data-e="${e.id}" data-s="${st.id}" data-k="weight" value="${inferredLoadType(st,e)==='bw'?'':esc(st.weight)}" placeholder="${inferredLoadType(st,e)==='bw'?'—':'kg'}" ${inferredLoadType(st,e)==='bw'?'disabled':''}><input inputmode="numeric" data-e="${e.id}" data-s="${st.id}" data-k="reps" value="${esc(st.reps)}"><input inputmode="decimal" data-e="${e.id}" data-s="${st.id}" data-k="rir" value="${esc(st.rir)}"><button class="check ${st.completed?'done':''}" data-check-e="${e.id}" data-check-s="${st.id}">${st.completed?'✓':'○'}</button></div>`:`<div class="set-row" ${giant&&e.id===giant.exercise.id&&i!==giant.round-1?'hidden':''}><span>${i+1}</span><input inputmode="decimal" data-e="${e.id}" data-s="${st.id}" data-k="weight" value="${esc(st.weight)}"><input inputmode="numeric" data-e="${e.id}" data-s="${st.id}" data-k="reps" value="${esc(st.reps)}"><input inputmode="decimal" data-e="${e.id}" data-s="${st.id}" data-k="rir" value="${esc(st.rir)}"><button class="check ${st.completed?'done':''}" data-check-e="${e.id}" data-check-s="${st.id}">${st.completed?'✓':'○'}</button></div>`).join('')}${giant?'':`<div class="actions wrap"><button class="ghost compact" data-addset="${e.id}">+ Sett</button><button type="button" class="ghost compact" data-removeset="${e.id}" ${e.sets.length<=1?'disabled':''}>− Siste sett</button></div>`}<label class="exercise-comment">Kommentar til øvelsen<textarea data-ex-comment="${e.id}" placeholder="F.eks. god kontroll, skulderen kjentes bra, tempo brøt på siste sett …">${esc(e.comment||'')}</textarea></label></div>`}).join('')}</div><div class="card">${giant?'':'<button class="ghost" id="addExercise">+ Engangsøvelse</button>'}<label>Øktnotat<textarea id="workoutNotes" placeholder="Hvordan føltes økten?">${esc(a.notes||'')}</textarea></label><div class="grid2"><button class="danger" id="cancelWorkout">Avbryt</button><button class="primary" id="finishWorkout">Lagre økt</button></div></div>`;
+  el.innerHTML=`${giantPanel}${state.timer?`<div class="timer"><span>Pause</span><strong id="timerValue">0:00</strong><button class="ghost compact" id="stopTimer">Stopp</button></div>`:''}<div class="card hero"><div><span class="eyebrow">${esc(profile().name)}</span><h2>${esc(a.name)}</h2><p class="muted small">Startet ${fmtDate(a.startedAt)}</p></div><div class="right"><div class="muted small">Ekstern kg-volum</div><strong id="workoutVolume">${Math.round(volume(a)).toLocaleString('nb-NO')} kg</strong></div></div><div id="workoutExerciseList">${a.exercises.map(e=>{const sug=progressionSuggestion(e),choices=activeExerciseChoices(e),lc=lastComment(e.name),bw=isBodyweightExercise(e);return`<div class="card workout-exercise reorder-item" data-reorder-id="${e.id}" ${giant&&e.id!==giant.exercise.id?'hidden':''}><div class="row wrap"><div class="reorder-title">${giant?'':`<button type="button" class="drag-handle" aria-label="Dra for å endre rekkefølge">☰</button>`}<div><div class="row wrap exercise-header-row"><h3>${esc(e.name)}</h3><button type="button" class="ghost compact" data-ex-history="${e.id}">Historikk</button></div><div class="meta">${esc(e.targetReps||'')}${e.tempo?` · Tempo ${esc(e.tempo)}`:''}${e.notes?` · ${esc(e.notes)}`:''}${bw?' · Kroppsvekt':''}</div></div></div>${giant?'':`<div class="actions"><button type="button" class="ghost compact" data-move-up="${e.id}" aria-label="Flytt øvelsen opp">↑</button><button type="button" class="ghost compact" data-move-down="${e.id}" aria-label="Flytt øvelsen ned">↓</button><button class="text-danger" data-remove="${e.id}">Fjern</button></div>`}</div><label class="variant">Bytt øvelse<select data-variant="${e.id}">${choices.map(x=>`<option value="${esc(x)}" ${normalizedName(x)===normalizedName(e.name)?'selected':''}>${esc(x)}</option>`).join('')}<option value="__bank__">Velg fra øvelsesbanken…</option></select></label>${lastSummary(e.name)?`<div class="last highlight">Sist: ${esc(lastSummary(e.name))}</div>`:''}${lc?`<div class="last-comment"><strong>Kommentar sist:</strong> ${esc(lc)}</div>`:''}${sug?`<div class="suggestion"><strong>${esc(sug.title)}</strong><br>${esc(sug.detail)}</div>`:''}${bw?`<div class="set-head bw"><span>#</span><span>Type</span><span>kg</span><span>reps</span><span>RIR</span><span>✓</span></div>`:`<div class="set-head"><span>#</span><span>kg</span><span>reps</span><span>RIR</span><span>✓</span></div>`}${e.sets.map((st,i)=>bw?`<div class="set-row bw" ${giant&&e.id===giant.exercise.id&&i!==giant.round-1?'hidden':''}><span>${i+1}</span><select data-e="${e.id}" data-s="${st.id}" data-k="loadType"><option value="bw" ${inferredLoadType(st,e)==='bw'?'selected':''}>KV</option><option value="bw_plus" ${inferredLoadType(st,e)==='bw_plus'?'selected':''}>+kg</option><option value="bw_assist" ${inferredLoadType(st,e)==='bw_assist'?'selected':''}>−kg</option></select><input inputmode="decimal" data-e="${e.id}" data-s="${st.id}" data-k="weight" value="${inferredLoadType(st,e)==='bw'?'':esc(st.weight)}" placeholder="${inferredLoadType(st,e)==='bw'?'—':'kg'}" ${inferredLoadType(st,e)==='bw'?'disabled':''}><input inputmode="numeric" data-e="${e.id}" data-s="${st.id}" data-k="reps" value="${esc(st.reps)}"><input inputmode="decimal" data-e="${e.id}" data-s="${st.id}" data-k="rir" value="${esc(st.rir)}"><button class="check ${st.completed?'done':''}" data-check-e="${e.id}" data-check-s="${st.id}">${st.completed?'✓':'○'}</button></div>`:`<div class="set-row" ${giant&&e.id===giant.exercise.id&&i!==giant.round-1?'hidden':''}><span>${i+1}</span><input inputmode="decimal" data-e="${e.id}" data-s="${st.id}" data-k="weight" value="${esc(st.weight)}"><input inputmode="numeric" data-e="${e.id}" data-s="${st.id}" data-k="reps" value="${esc(st.reps)}"><input inputmode="decimal" data-e="${e.id}" data-s="${st.id}" data-k="rir" value="${esc(st.rir)}"><button class="check ${st.completed?'done':''}" data-check-e="${e.id}" data-check-s="${st.id}">${st.completed?'✓':'○'}</button></div>`).join('')}${giant?'':`<div class="actions wrap"><button class="ghost compact" data-addset="${e.id}">+ Sett</button><button type="button" class="ghost compact" data-removeset="${e.id}" ${e.sets.length<=1?'disabled':''}>− Siste sett</button></div>`}<label class="exercise-comment">Kommentar til øvelsen<textarea data-ex-comment="${e.id}" placeholder="F.eks. god kontroll, skulderen kjentes bra, tempo brøt på siste sett …">${esc(e.comment||'')}</textarea></label></div>`}).join('')}</div><div class="card">${giant?'':'<button class="ghost" id="addExercise">+ Engangsøvelse</button>'}<label>Øktnotat<textarea id="workoutNotes" placeholder="Hvordan føltes økten?">${esc(a.notes||'')}</textarea></label><div class="grid2"><button class="danger" id="cancelWorkout">Avbryt</button><button class="primary" id="finishWorkout">Lagre økt</button></div></div>`;
+  el.querySelectorAll('[data-ex-history]').forEach(b=>b.onclick=()=>{
+    const ex=a.exercises.find(x=>x.id===b.dataset.exHistory);
+    if(ex)showExerciseHistory(ex.name,a.profileId);
+  });
   el.querySelectorAll('[data-giant-step]').forEach(b=>b.onclick=()=>goGiantStep(Number(b.dataset.giantStep)));
   const gp=el.querySelector('#giantPrev'),gn=el.querySelector('#giantNext');
   if(gp)gp.onclick=()=>goGiantStep(giant.idx-1);
@@ -1135,4 +1188,4 @@ document.addEventListener('click',e=>{
     p.closest('.reaction-area')?.querySelector('[data-react-toggle]')?.setAttribute('aria-expanded','false');
   });
 });
-document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.tab)));document.querySelector('#installHelpBtn').addEventListener('click',installHelp);if('serviceWorker' in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js?v=2.7.6').catch(()=>{}));renderAll();initCloud().then(()=>renderAll());
+document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.tab)));document.querySelector('#installHelpBtn').addEventListener('click',installHelp);if('serviceWorker' in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js?v=2.7.7').catch(()=>{}));renderAll();initCloud().then(()=>renderAll());
