@@ -803,7 +803,7 @@ function stopTimer(){state.timer=null;saveState();clearInterval(timerHandle);tim
 function tickTimer(){if(!state.timer)return;const left=Math.max(0,Math.ceil((state.timer.end-Date.now())/1000)),el=document.querySelector('#timerValue');if(el)el.textContent=`${Math.floor(left/60)}:${String(left%60).padStart(2,'0')}`;if(left<=0){stopTimer();toast('Pause ferdig');}}
 function finishWorkout(){
   if(!state.active)return;
-  const any=state.active.exercises.some(e=>(e.sets||[]).some(st=>st.completed||num(st.reps)>0));
+  const any=state.active.exercises.some(e=>(e.sets||[]).some(st=>st.completed||(!st.prefilled&&num(st.reps)>0)));
   if(!any)return toast('Registrer minst ett sett først');
   const done=clone(state.active);done.finishedAt=new Date().toISOString();
   // Et ubrukt forhåndsutfylt sett skal ikke telles som gjennomført ved lagring.
