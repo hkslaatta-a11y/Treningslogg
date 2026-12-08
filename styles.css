@@ -144,3 +144,11 @@ body.is-reordering{touch-action:none!important;user-select:none;-webkit-user-sel
 .giant-step.current{background:var(--accent2);color:var(--text);border-color:var(--accent-strong)}
 .giant-step.done:not(.current){border-color:var(--good);color:var(--good)}
 .giant-panel .row.wrap{justify-content:space-between}
+
+/* 2.7.7: kort historikk-knapp og popup med tidligere treningssett */
+.exercise-header-row{align-items:center;justify-content:space-between;gap:8px}
+.exercise-header-row h3{margin:0}
+.exercise-header-row .ghost.compact{flex:0 0 auto;white-space:nowrap}
+.exercise-history-entry{border-top:1px solid var(--line);padding:13px 0}
+.exercise-history-entry:first-of-type{margin-top:8px}
+.exercise-history-entry .history-set{padding:4px 0}
