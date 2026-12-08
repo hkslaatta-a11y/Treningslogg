@@ -176,7 +176,7 @@ function normalizeBodyweightData(s){if(!s?.profiles)return s;for(const p of s.pr
 function newSetForExercise(e,completed=false){const bw=isBodyweightExercise(e),weighted=/weighted/i.test(e?.name||'');return{id:uid(),weight:'',reps:'',rir:'',completed,loadType:bw?(weighted?'bw_plus':'bw'):'kg'};}
 function loadLabel(st,e){const t=inferredLoadType(st,e),w=num(st?.weight);if(t==='bw')return 'KV';if(t==='bw_plus')return `+${fmtW(w)} kg`;if(t==='bw_assist')return `−${fmtW(w)} kg`;return `${fmtW(w)} kg`;}
 function loadRank(st,e){const t=inferredLoadType(st,e),w=num(st?.weight);if(t==='bw_assist')return -w;if(t==='bw_plus')return w;if(t==='bw')return 0;return w;}
-function setExternalVolume(st,e){if(isBodyweightExercise(e))return 0;return num(st?.weight)*num(st?.reps);}
+function setExternalVolume(st,e){if(isBodyweightExercise(e)||st?.prefilled&&!st.completed)return 0;return num(st?.weight)*num(st?.reps);}
 
 function makePrograms(raw,prefix){return raw.map((p,pi)=>({id:`${prefix}p${pi}`,name:p.name,notes:p.notes||'',exercises:p.exercises.map((e,ei)=>({id:`${prefix}p${pi}e${ei}`,name:e[0],targetSets:e[1],targetReps:e[2],tempo:e[3],restSeconds:e[4],notes:e[5],optional:!!e[6],alternatives:e[7]||[],bodyweight:isBodyweightExercise(e[0])}))}));}
 function bankExerciseFromProgram(e){const bw=typeof e.bodyweight==='boolean'?e.bodyweight:isBodyweightExercise(e.name);return{id:uid(),name:e.name||'Øvelse',targetSets:Number(e.targetSets)||3,targetReps:e.targetReps||'8–12',tempo:e.tempo||'',restSeconds:e.restSeconds??120,notes:e.notes||'',bodyweight:bw,muscleGroup:e.muscleGroup||inferMuscleGroup(e.name),equipment:e.equipment||inferEquipment(e.name,bw),alternatives:clone(e.alternatives||[])};}
@@ -609,6 +609,7 @@ function prefillExerciseSets(ex,pid=state.currentProfileId){
     }
     target.completed=false;
     target.rir='';
+    target.prefilled=true;
   }
   return ex;
 }
@@ -791,8 +792,8 @@ function removeExercise(eid){
   }
   a.exercises=a.exercises.filter(x=>x.id!==eid);saveState();renderWorkout();
 }
-function updateSet(eid,sid,key,value){const e=state.active?.exercises.find(x=>x.id===eid),s=e?.sets.find(x=>x.id===sid);if(!s)return;s[key]=value;if(key==='loadType'&&value==='bw')s.weight='';saveState();if(key==='loadType')renderWorkout();else updateWorkoutSummary();}
-function toggleSet(eid,sid){const e=state.active?.exercises.find(x=>x.id===eid),st=e?.sets.find(x=>x.id===sid);if(!st)return;st.completed=!st.completed;
+function updateSet(eid,sid,key,value){const e=state.active?.exercises.find(x=>x.id===eid),s=e?.sets.find(x=>x.id===sid);if(!s)return;s[key]=value;s.prefilled=false;if(key==='loadType'&&value==='bw')s.weight='';saveState();if(key==='loadType')renderWorkout();else updateWorkoutSummary();}
+function toggleSet(eid,sid){const e=state.active?.exercises.find(x=>x.id===eid),st=e?.sets.find(x=>x.id===sid);if(!st)return;st.completed=!st.completed;if(st.completed)st.prefilled=false;
   const moved=st.completed&&giantAdvanceAfterComplete(eid,sid);
   if(!moved&&st.completed&&e.restSeconds&&!state.active?.giantMode)startTimer(e.restSeconds);
   saveState();renderWorkout();
@@ -805,6 +806,11 @@ function finishWorkout(){
   const any=state.active.exercises.some(e=>(e.sets||[]).some(st=>st.completed||num(st.reps)>0));
   if(!any)return toast('Registrer minst ett sett først');
   const done=clone(state.active);done.finishedAt=new Date().toISOString();
+  // Et ubrukt forhåndsutfylt sett skal ikke telles som gjennomført ved lagring.
+  for(const ex of done.exercises||[])for(const st of ex.sets||[]){
+    if(st.prefilled&&!st.completed){st.weight='';st.reps='';st.rir='';}
+    delete st.prefilled;
+  }
   const p=state.profiles.find(x=>x.id===done.profileId)||profile();
   p.sessions.unshift(done);state.active=null;state.timer=null;saveState();
   toast('Økten er lagret');setTab('history');
