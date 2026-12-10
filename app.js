@@ -805,7 +805,7 @@ function addSet(eid){const e=state.active?.exercises.find(x=>x.id===eid);if(!e)r
 function removeLastSet(eid){
   const e=state.active?.exercises.find(x=>x.id===eid);if(!e||e.sets.length<=1)return;
   const last=e.sets.at(-1);
-  if((last.completed||last.reps!==''||last.weight!==''||last.rir!=='')&&!confirm('Fjerne siste sett og det registrerte resultatet?'))return;
+  if((last.completed||(!last.prefilled&&(last.reps!==''||last.weight!==''||last.rir!=='')))&&!confirm('Fjerne siste sett og det registrerte resultatet?'))return;
   e.sets.pop();saveState();renderWorkout();
 }
 function removeExercise(eid){
