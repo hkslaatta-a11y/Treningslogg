@@ -1,5 +1,5 @@
 const STORAGE_KEY='treningslogg-pwa-v1';
-const APP_VERSION='2.7.7';
+const APP_VERSION='2.7.8';
 const SHOW_SPLASH_KEY='treningslogg-show-splash-v1';
 const THEME_KEY='treningslogg-theme-v1';
 const CLOUD_CONFIG_KEY='treningslogg-cloud-config-v1';
@@ -564,6 +564,34 @@ function progressionSuggestion(e){
   return{title:'Bygg inn i repområdet',detail:`Sikt først på minst ${rr[0]} rene reps per arbeidssett.`};
 }
 
+
+function startFreeWorkout(){
+  if(state.active&&!confirm('Du har en pågående økt. Erstatt den?'))return;
+  state.active={id:uid(),profileId:state.currentProfileId,programID:null,
+    name:'Fri engangsøkt',freeWorkout:true,startedAt:new Date().toISOString(),
+    notes:'',omittedExercises:[],exercises:[]};
+  state.timer=null;saveState();setTab('workout');
+}
+function freeWorkoutProgramFromSession(session){
+  const names=new Set();
+  const exercises=(session.exercises||[]).filter(e=>(e.sets||[]).some(st=>st.completed||(!st.prefilled&&num(st.reps)>0)))
+    .filter(e=>{const key=normalizedName(e.name);if(!key||names.has(key))return false;names.add(key);return true;})
+    .map(e=>({id:uid(),name:e.name,targetSets:Math.max(1,Number(e.targetSets)||e.sets?.length||1),
+      targetReps:e.targetReps||'8–12',tempo:e.tempo||'',restSeconds:e.restSeconds??120,
+      notes:e.notes||'',optional:false,alternatives:clone(e.alternatives||[]),
+      bodyweight:typeof e.bodyweight==='boolean'?e.bodyweight:isBodyweightExercise(e.name)}));
+  return {id:uid(),name:'Egen økt '+new Date(session.startedAt||Date.now()).toLocaleDateString('nb-NO'),
+    notes:'Opprettet fra en fri engangsøkt. Kan redigeres under Program.',exercises};
+}
+const expandedProgramGroups=new Set(['base']);
+function programGroupKey(pr){
+  const name=normalizedName(pr?.name||'');
+  if(/6\s*[–-]\s*12\s*[–-]\s*25/.test(pr?.name||''))return 'methods';
+  if(/bonus|calisthenics|ekstraøkt/.test(name))return 'extras';
+  if(/^(full body|økt)\s*[abc]\b/i.test(pr?.name||''))return 'base';
+  return 'custom';
+}
+
 function startWorkout(programId){const p=profile().programs.find(x=>x.id===programId);if(!p)return;if(state.active&&!confirm('Du har allerede en pågående økt. Erstatt den?'))return;openWorkoutSetup(p);}
 function bonusSuggestions(pid=state.currentProfileId){
   const last=profileSessions(pid)[0];
@@ -777,11 +805,16 @@ function addSet(eid){const e=state.active?.exercises.find(x=>x.id===eid);if(!e)r
 function removeLastSet(eid){
   const e=state.active?.exercises.find(x=>x.id===eid);if(!e||e.sets.length<=1)return;
   const last=e.sets.at(-1);
-  if((last.completed||last.reps!==''||last.weight!==''||last.rir!=='')&&!confirm('Fjerne siste sett og det registrerte resultatet?'))return;
+  if((last.completed||(!last.prefilled&&(last.reps!==''||last.weight!==''||last.rir!=='')))&&!confirm('Fjerne siste sett og det registrerte resultatet?'))return;
   e.sets.pop();saveState();renderWorkout();
 }
 function removeExercise(eid){
   const a=state.active,e=a?.exercises.find(x=>x.id===eid);if(!e)return;
+  const hasResults=(e.sets||[]).some(st=>st.completed||(!st.prefilled&&(st.reps!==''||st.weight!=='')));
+  if(a?.freeWorkout){
+    if(hasResults&&!confirm('Fjerne øvelsen og de registrerte resultatene fra denne engangsøkten?'))return;
+    a.exercises=a.exercises.filter(x=>x.id!==eid);saveState();renderWorkout();return;
+  }
   if((e.sets||[]).some(st=>st.completed||st.reps!==''||st.weight!==''))return toast('Øvelsen har loggede sett. Fjern sett i stedet.');
   if(e.sourceExerciseID){
     a.omittedExercises=a.omittedExercises||[];
@@ -806,14 +839,20 @@ function finishWorkout(){
   const any=state.active.exercises.some(e=>(e.sets||[]).some(st=>st.completed||(!st.prefilled&&num(st.reps)>0)));
   if(!any)return toast('Registrer minst ett sett først');
   const done=clone(state.active);done.finishedAt=new Date().toISOString();
+  const saveAsTemplate=!!(state.active.freeWorkout&&state.active.saveAsProgram);
   // Et ubrukt forhåndsutfylt sett skal ikke telles som gjennomført ved lagring.
   for(const ex of done.exercises||[])for(const st of ex.sets||[]){
     if(st.prefilled&&!st.completed){st.weight='';st.reps='';st.rir='';}
     delete st.prefilled;
   }
   const p=state.profiles.find(x=>x.id===done.profileId)||profile();
-  p.sessions.unshift(done);state.active=null;state.timer=null;saveState();
-  toast('Økten er lagret');setTab('history');
+  p.sessions.unshift(done);
+  if(saveAsTemplate){
+    const template=freeWorkoutProgramFromSession(done);
+    if(template.exercises.length)p.programs.push(template);
+  }
+  state.active=null;state.timer=null;saveState();
+  toast(saveAsTemplate?'Resultater lagret og program opprettet':'Resultatene er lagret i historikken');setTab('history');
 }
 function renderProfileBar(){const sel=document.querySelector('#profileSelect');sel.innerHTML=state.profiles.map(p=>`<option value="${p.id}" ${p.id===state.currentProfileId?'selected':''}>${esc(p.name)}</option>`).join('');sel.onchange=e=>{if(state.active&&state.active.profileId!==e.target.value&&!confirm('Det pågår en økt på en annen profil. Bytte profil likevel?')){e.target.value=state.currentProfileId;return;}state.currentProfileId=e.target.value;saveState();renderAll();};}
 
@@ -915,17 +954,71 @@ function openExerciseBankEditor(id,onSaved,onCancel=null){
   b.querySelector('#bankEditorClose').onclick=()=>onCancel?onCancel():openExerciseBank();
    b.querySelector('#beSave').onclick=()=>{const name=b.querySelector('#beName').value.trim();if(!name)return toast('Skriv navn på øvelsen');const item={id:e.id,name,targetSets:Math.max(1,+b.querySelector('#beSets').value||3),targetReps:b.querySelector('#beReps').value.trim(),tempo:b.querySelector('#beTempo').value.trim(),restSeconds:Math.max(0,+b.querySelector('#beRest').value||0),notes:b.querySelector('#beNotes').value.trim(),bodyweight:b.querySelector('#beBw').checked,muscleGroup:b.querySelector('#beMuscle').value,equipment:b.querySelector('#beBw').checked?'Kroppsvekt':b.querySelector('#beEquipment').value,alternatives:b.querySelector('#beAlts').value.split(',').map(x=>x.trim()).filter(Boolean)};const duplicate=(state.exerciseBank||[]).find(x=>x.id!==item.id&&normalizedName(x.name)===normalizedName(item.name));if(duplicate)return toast('Denne øvelsen finnes allerede i banken');const idx=(state.exerciseBank||[]).findIndex(x=>x.id===item.id);if(idx>=0)state.exerciseBank[idx]=item;else state.exerciseBank.push(item);state.exerciseBank.sort((a,b)=>a.name.localeCompare(b.name,'nb'));saveState();m.close();toast('Øvelse lagret i banken');if(onSaved)onSaved(clone(item));};if(!m.open)m.showModal();
 }
-function renderPrograms(){const el=document.querySelector('#programs'),p=profile();const offerBonus=p.id==='me'&&!optionalProgramExists(p,'bonus');const offer61225=p.id==='me'&&!optionalProgramExists(p,'61225');const existing61225=(p.programs||[]).find(pr=>/6\s*[–-]\s*12\s*[–-]\s*25/.test(pr.name||''));const offer61225Extension=p.id==='me'&&canExtend61225(existing61225);el.innerHTML=`<div class="card hero"><div><span class="eyebrow">${esc(p.name)}</span><h2>Treningsprogram</h2><p class="muted small">Programmet kan redigeres direkte på telefonen. Endringer synkroniseres til Supabase og den andre telefonen.</p></div><button class="ghost compact" id="newProgram">+ Nytt program</button></div>${p.id==='me'?(offerBonus||offer61225||offer61225Extension?`<div class="card"><h3>Valgfrie økter</h3><p class="muted small">Disse legges til uten å endre A/B/C eller tidligere treningsøkter.</p><div class="actions">${offerBonus?'<button type="button" class="ghost compact" id="installMeBonus">+ BONUSØKT</button>':''}${offer61225?'<button type="button" class="ghost compact" id="install61225">+ 6–12–25</button>':''}${offer61225Extension?'<button type="button" class="ghost compact" id="extend61225">+ Skuldre og armer i 6–12–25</button>':''}</div></div>`:'') :''}<div class="card exercise-bank-card"><div class="row wrap"><div><span class="eyebrow">Felles for begge profiler</span><h3>Øvelsesbank</h3><p class="muted small">${(state.exerciseBank||[]).length} øvelser. Legg til nye øvelser én gang og bruk dem i hvilket som helst program.</p></div><button class="primary compact" id="openExerciseBank">Åpne bank</button></div></div><div class="card program-tools"><div class="row wrap"><div><h3>Programverktøy</h3><p class="muted small">Eksporter, importer eller gå tilbake til appens originalmal uten å påvirke treningshistorikken.</p></div></div><div class="program-tool-grid"><button class="ghost" id="exportPrograms">Eksporter program</button><label class="file-label program-import">Importer program<input type="file" id="importPrograms" accept="application/json,.json"></label><button class="danger" id="resetPrograms">Tilbakestill til original</button></div></div>${p.programs.map(pr=>`<div class="card program-card"><div class="row wrap"><div><h3>${esc(pr.name)}</h3><div class="muted small">${pr.exercises.filter(e=>!e.optional).length} faste · ${pr.exercises.filter(e=>e.optional).length} valgfrie</div></div><div class="actions"><button class="ghost compact" data-edit-program="${pr.id}">Rediger</button><button class="primary compact" data-start="${pr.id}">Start</button></div></div><p class="muted small">${esc(pr.notes)}</p>${pr.exercises.map(e=>`<div class="exercise"><div class="row wrap exercise-header-row"><div class="exercise-title">${esc(e.name)} ${e.optional?'<span class="tag">Valgfri</span>':''} ${isBodyweightExercise(e)?'<span class="tag bw-tag">KV</span>':''}</div><button type="button" class="ghost compact" data-program-ex-history="${pr.id}:${e.id}">Historikk</button></div><div class="meta">${e.targetSets} × ${esc(e.targetReps||'–')}${e.tempo?` · Tempo ${esc(e.tempo)}`:''}${e.notes?` · ${esc(e.notes)}`:''}${e.alternatives?.length?` · Alt: ${esc(e.alternatives.join(' / '))}`:''}</div><div class="last">${lastSummary(e.name)?`Sist: ${esc(lastSummary(e.name))}`:'Ingen tidligere logg'}</div></div>`).join('')}</div>`).join('')}`;
+function renderPrograms(){
+  const el=document.querySelector('#programs'),p=profile();
+  const offerBonus=p.id==='me'&&!optionalProgramExists(p,'bonus');
+  const offer61225=p.id==='me'&&!optionalProgramExists(p,'61225');
+  const existing61225=(p.programs||[]).find(pr=>/6\s*[–-]\s*12\s*[–-]\s*25/.test(pr.name||''));
+  const offer61225Extension=p.id==='me'&&canExtend61225(existing61225);
+  const groups=[
+    {key:'base',title:'Faste treningsøkter',description:'A, B og C'},
+    {key:'extras',title:'Bonus og ekstraøkter',description:'Valgfrie økter'},
+    {key:'methods',title:'Alternative treningsmetoder',description:'For eksempel 6–12–25'},
+    {key:'custom',title:'Egne programmer',description:'Programmer du har opprettet selv'}
+  ];
+  const programCard=pr=>`<div class="program-compact-item">
+    <div class="row wrap"><div><strong>${esc(pr.name)}</strong><p class="muted small">${pr.exercises?.length||0} øvelser · ${pr.exercises?.filter(e=>!e.optional).length||0} faste</p></div>
+      <div class="actions"><button type="button" class="ghost compact" data-edit-program="${pr.id}">Rediger</button><button type="button" class="primary compact" data-start="${pr.id}">Start</button></div>
+    </div>
+    <details class="program-exercise-details"><summary>Vis øvelser og forrige resultater</summary>
+      ${pr.notes?`<p class="muted small">${esc(pr.notes)}</p>`:''}
+      ${(pr.exercises||[]).map(e=>`<div class="exercise"><div class="row wrap exercise-header-row"><div class="exercise-title">${esc(e.name)} ${e.optional?'<span class="tag">Valgfri</span>':''} ${isBodyweightExercise(e)?'<span class="tag bw-tag">KV</span>':''}</div><button type="button" class="ghost compact" data-program-ex-history="${pr.id}:${e.id}">Historikk</button></div>
+        <div class="meta">${e.targetSets} × ${esc(e.targetReps||'–')}${e.tempo?` · Tempo ${esc(e.tempo)}`:''}${e.notes?` · ${esc(e.notes)}`:''}${e.alternatives?.length?` · Alt: ${esc(e.alternatives.join(' / '))}`:''}</div>
+        <div class="last">${lastSummary(e.name)?`Sist: ${esc(lastSummary(e.name))}`:'Ingen tidligere logg'}</div>
+      </div>`).join('')}
+    </details>
+  </div>`;
+  el.innerHTML=`<div class="card hero"><div><span class="eyebrow">${esc(p.name)}</span><h2>Velg treningsøkt</h2><p class="muted small">Start en fast økt, eller bygg en helt fri økt underveis.</p></div>
+    <button type="button" class="primary" id="startFreeWorkout">+ Fri engangsøkt</button>
+    <p class="muted small">Engangsøkten lagrer kun resultatene i historikken – ikke et nytt program, med mindre du velger det.</p>
+    </div>
+    ${groups.map(g=>{
+      const items=(p.programs||[]).filter(pr=>programGroupKey(pr)===g.key);
+      if(!items.length)return '';
+      return `<details class="program-group card" data-program-group="${g.key}" ${expandedProgramGroups.has(g.key)?'open':''}>
+        <summary><strong>${g.title}</strong><span class="muted small">${items.length} økter</span></summary>
+        <p class="muted small">${g.description}</p>
+        ${items.map(programCard).join('')}
+      </details>`;
+    }).join('')}
+    ${p.id==='me'&&(offerBonus||offer61225||offer61225Extension)?`<div class="card"><h3>Legg til alternative økter</h3><div class="actions wrap">${offerBonus?'<button type="button" class="ghost compact" id="installMeBonus">+ BONUSØKT</button>':''}${offer61225?'<button type="button" class="ghost compact" id="install61225">+ 6–12–25</button>':''}${offer61225Extension?'<button type="button" class="ghost compact" id="extend61225">+ Skuldre og armer i 6–12–25</button>':''}</div></div>`:''}
+    <details class="card program-tools" data-program-group="tools" ${expandedProgramGroups.has('tools')?'open':''}><summary><strong>Programverktøy og øvelsesbank</strong></summary>
+      <div class="card exercise-bank-card"><div class="row wrap"><div><span class="eyebrow">Felles øvelsesbank</span><h3>Øvelsesbank</h3><p class="muted small">${(state.exerciseBank||[]).length} øvelser. Tilgjengelig for begge profiler.</p></div><button type="button" class="primary compact" id="openExerciseBank">Åpne bank</button></div></div>
+      <div class="program-tool-grid"><button type="button" class="ghost" id="newProgram">+ Nytt program</button><button type="button" class="ghost" id="exportPrograms">Eksporter program</button><label class="file-label program-import">Importer program<input type="file" id="importPrograms" accept="application/json,.json"></label><button type="button" class="danger" id="resetPrograms">Tilbakestill til original</button></div>
+    </details>`;
+  el.querySelector('#startFreeWorkout').onclick=startFreeWorkout;
+  el.querySelectorAll('[data-program-group]').forEach(d=>d.addEventListener('toggle',()=>{
+    if(d.open)expandedProgramGroups.add(d.dataset.programGroup);
+    else expandedProgramGroups.delete(d.dataset.programGroup);
+  }));
   const installBonus=el.querySelector('#installMeBonus');if(installBonus)installBonus.onclick=()=>{addOptionalProgram('bonus');renderAll();toast('BONUSØKT lagt til. Du kan nå hente øvelser fra Uke.');};
   const extensionButton=el.querySelector('#extend61225');if(extensionButton)extensionButton.onclick=()=>{if(extend61225(existing61225)){renderAll();toast('Skuldre og armer lagt til som valgfrie blokker.');}};
   const install61225=el.querySelector('#install61225');if(install61225)install61225.onclick=()=>{addOptionalProgram('61225');renderAll();toast('6–12–25 er lagt til som valgfritt alternativ.');};
-  el.querySelector('#openExerciseBank').onclick=openExerciseBank;el.querySelectorAll('[data-start]').forEach(b=>b.onclick=()=>openWorkoutSetup(p.programs.find(x=>x.id===b.dataset.start)));el.querySelectorAll('[data-program-ex-history]').forEach(b=>b.onclick=()=>{
+  el.querySelector('#openExerciseBank').onclick=openExerciseBank;
+  el.querySelectorAll('[data-start]').forEach(b=>b.onclick=()=>openWorkoutSetup(p.programs.find(x=>x.id===b.dataset.start)));
+  el.querySelectorAll('[data-program-ex-history]').forEach(b=>b.onclick=()=>{
     const [prid,eid]=b.dataset.programExHistory.split(':');
     const program=p.programs.find(x=>String(x.id)===prid);
     const ex=program?.exercises?.find(x=>String(x.id)===eid);
     if(ex)showExerciseHistory(ex.name,p.id);
-  });el.querySelectorAll('[data-edit-program]').forEach(b=>b.onclick=()=>openProgramEditor(b.dataset.editProgram));el.querySelector('#newProgram').onclick=()=>openProgramEditor(null);el.querySelector('#exportPrograms').onclick=exportPrograms;el.querySelector('#importPrograms').onchange=importPrograms;el.querySelector('#resetPrograms').onclick=resetProgramsToOriginal;
+  });
+  el.querySelectorAll('[data-edit-program]').forEach(b=>b.onclick=()=>openProgramEditor(b.dataset.editProgram));
+  el.querySelector('#newProgram').onclick=()=>openProgramEditor(null);
+  el.querySelector('#exportPrograms').onclick=exportPrograms;
+  el.querySelector('#importPrograms').onchange=importPrograms;
+  el.querySelector('#resetPrograms').onclick=resetProgramsToOriginal;
 }
+
 function openProgramEditor(programId,restore=null){
   const p=profile(),pr=programId?p.programs.find(x=>x.id===programId):{id:uid(),name:'Nytt program',notes:'',exercises:[]};const m=document.querySelector('#modal'),b=document.querySelector('#modalBody');b.innerHTML=`<h3>Rediger program</h3><div class="stack"><label>Navn<input id="peName" value="${esc(restore?.name??pr.name)}"></label><label>Notat<textarea id="peNotes">${esc(restore?.notes??pr.notes??'')}</textarea></label><div id="peExercises"></div><button type="button" class="ghost" id="peAddBank">+ Velg fra søkbar øvelsesbank</button><button type="button" class="ghost" id="peAdd">+ Ny øvelse</button><div class="grid2"><button value="cancel" class="ghost">Avbryt</button><button type="button" class="primary" id="peSave">Lagre</button></div>${programId?'<button type="button" class="danger" id="peDelete">Slett program</button>':''}</div>`;m.showModal();const rows=b.querySelector('#peExercises');let draft=clone(restore?.exercises||pr.exercises||[]).map(e=>({...e,bodyweight:typeof e.bodyweight==='boolean'?e.bodyweight:isBodyweightExercise(e.name)}));
   function draw(){rows.innerHTML=draft.map((e,i)=>`<div class="editor-row reorder-item" data-reorder-id="${e.id}"><div class="row"><div class="reorder-title"><button type="button" class="drag-handle" aria-label="Dra for å endre rekkefølge">☰</button><strong>${i+1}. ${esc(e.name||'Ny øvelse')}</strong></div><div class="actions"><button type="button" class="ghost compact" data-pe-swap="${i}">Bytt fra bank</button><button type="button" class="text-danger" data-rm="${i}">Fjern</button></div></div><label>Øvelse<input data-i="${i}" data-k="name" value="${esc(e.name||'')}"></label><div class="grid3"><label>Sett<input type="number" min="1" data-i="${i}" data-k="targetSets" value="${e.targetSets||3}"></label><label>Reps<input data-i="${i}" data-k="targetReps" value="${esc(e.targetReps||'')}"></label><label>Pause<input type="number" min="0" data-i="${i}" data-k="restSeconds" value="${e.restSeconds??120}"></label></div><div class="grid2"><label>Tempo<input data-i="${i}" data-k="tempo" value="${esc(e.tempo||'')}"></label><label>RIR / notat<input data-i="${i}" data-k="notes" value="${esc(e.notes||'')}"></label></div><label>Alternative øvelser <span class="muted small">(kommaseparert)</span><input data-i="${i}" data-k="alternativesText" value="${esc((e.alternatives||[]).join(', '))}"></label><label class="toggle-row"><input type="checkbox" data-i="${i}" data-k="bodyweight" ${e.bodyweight?'checked':''}><span><strong>Kroppsvektøvelse</strong><small>Logger KV, +kg eller −kg/assistanse i stedet for vanlig kg.</small></span></label><label class="toggle-row"><input type="checkbox" data-i="${i}" data-k="optional" ${e.optional?'checked':''}><span>Valgfri øvelse</span></label></div>`).join('');
@@ -974,6 +1067,7 @@ function applyActiveExerciseChoice(e,name,bankItem=null){
 function renderWorkout(){
   const el=document.querySelector('#workout'),a=state.active;if(!a){el.innerHTML=`<div class="card empty"><h2>Ingen pågående økt</h2><p>Start en økt fra Program-fanen.</p></div>`;return;}
   const giant=currentGiantStep(a);
+  const isFree=!!a.freeWorkout;
   const giantPanel=giant?`<div class="card giant-panel">
     <div class="row wrap"><span class="eyebrow">6–12–25 · ${esc(GIANT_GROUP_LABELS[giant.group])}</span><span class="tag">Steg ${giant.idx+1}/${giant.steps.length}</span></div>
     <h3>${esc(giant.label)} · ${esc(giant.exercise.name)} · ${esc(giant.exercise.targetReps)} reps</h3>
@@ -982,7 +1076,9 @@ function renderWorkout(){
     <div class="row wrap"><button type="button" class="ghost compact" id="giantPrev" ${giant.idx===0?'disabled':''}>← Forrige</button><button type="button" class="ghost compact" id="giantNext" ${giant.idx===giant.steps.length-1?'disabled':''}>Neste →</button></div>
     <p class="muted small">Navigering endrer bare visningen, ikke de loggede settene. Du kan bytte øvelse fra banken på kortet nedenfor.</p>
   </div>`:'';
-  el.innerHTML=`${giantPanel}${state.timer?`<div class="timer"><span>Pause</span><strong id="timerValue">0:00</strong><button class="ghost compact" id="stopTimer">Stopp</button></div>`:''}<div class="card hero"><div><span class="eyebrow">${esc(profile().name)}</span><h2>${esc(a.name)}</h2><p class="muted small">Startet ${fmtDate(a.startedAt)}</p></div><div class="right"><div class="muted small">Ekstern kg-volum</div><strong id="workoutVolume">${Math.round(volume(a)).toLocaleString('nb-NO')} kg</strong></div></div><div id="workoutExerciseList">${a.exercises.map(e=>{const sug=progressionSuggestion(e),choices=activeExerciseChoices(e),lc=lastComment(e.name),bw=isBodyweightExercise(e);return`<div class="card workout-exercise reorder-item" data-reorder-id="${e.id}" ${giant&&e.id!==giant.exercise.id?'hidden':''}><div class="row wrap"><div class="reorder-title">${giant?'':`<button type="button" class="drag-handle" aria-label="Dra for å endre rekkefølge">☰</button>`}<div><div class="row wrap exercise-header-row"><h3>${esc(e.name)}</h3><button type="button" class="ghost compact" data-ex-history="${e.id}">Historikk</button></div><div class="meta">${esc(e.targetReps||'')}${e.tempo?` · Tempo ${esc(e.tempo)}`:''}${e.notes?` · ${esc(e.notes)}`:''}${bw?' · Kroppsvekt':''}</div></div></div>${giant?'':`<div class="actions"><button type="button" class="ghost compact" data-move-up="${e.id}" aria-label="Flytt øvelsen opp">↑</button><button type="button" class="ghost compact" data-move-down="${e.id}" aria-label="Flytt øvelsen ned">↓</button><button class="text-danger" data-remove="${e.id}">Fjern</button></div>`}</div><label class="variant">Bytt øvelse<select data-variant="${e.id}">${choices.map(x=>`<option value="${esc(x)}" ${normalizedName(x)===normalizedName(e.name)?'selected':''}>${esc(x)}</option>`).join('')}<option value="__bank__">Velg fra øvelsesbanken…</option></select></label>${lastSummary(e.name)?`<div class="last highlight">Sist: ${esc(lastSummary(e.name))}</div>`:''}${lc?`<div class="last-comment"><strong>Kommentar sist:</strong> ${esc(lc)}</div>`:''}${sug?`<div class="suggestion"><strong>${esc(sug.title)}</strong><br>${esc(sug.detail)}</div>`:''}${bw?`<div class="set-head bw"><span>#</span><span>Type</span><span>kg</span><span>reps</span><span>RIR</span><span>✓</span></div>`:`<div class="set-head"><span>#</span><span>kg</span><span>reps</span><span>RIR</span><span>✓</span></div>`}${e.sets.map((st,i)=>bw?`<div class="set-row bw" ${giant&&e.id===giant.exercise.id&&i!==giant.round-1?'hidden':''}><span>${i+1}</span><select data-e="${e.id}" data-s="${st.id}" data-k="loadType"><option value="bw" ${inferredLoadType(st,e)==='bw'?'selected':''}>KV</option><option value="bw_plus" ${inferredLoadType(st,e)==='bw_plus'?'selected':''}>+kg</option><option value="bw_assist" ${inferredLoadType(st,e)==='bw_assist'?'selected':''}>−kg</option></select><input inputmode="decimal" data-e="${e.id}" data-s="${st.id}" data-k="weight" value="${inferredLoadType(st,e)==='bw'?'':esc(st.weight)}" placeholder="${inferredLoadType(st,e)==='bw'?'—':'kg'}" ${inferredLoadType(st,e)==='bw'?'disabled':''}><input inputmode="numeric" data-e="${e.id}" data-s="${st.id}" data-k="reps" value="${esc(st.reps)}"><input inputmode="decimal" data-e="${e.id}" data-s="${st.id}" data-k="rir" value="${esc(st.rir)}"><button class="check ${st.completed?'done':''}" data-check-e="${e.id}" data-check-s="${st.id}">${st.completed?'✓':'○'}</button></div>`:`<div class="set-row" ${giant&&e.id===giant.exercise.id&&i!==giant.round-1?'hidden':''}><span>${i+1}</span><input inputmode="decimal" data-e="${e.id}" data-s="${st.id}" data-k="weight" value="${esc(st.weight)}"><input inputmode="numeric" data-e="${e.id}" data-s="${st.id}" data-k="reps" value="${esc(st.reps)}"><input inputmode="decimal" data-e="${e.id}" data-s="${st.id}" data-k="rir" value="${esc(st.rir)}"><button class="check ${st.completed?'done':''}" data-check-e="${e.id}" data-check-s="${st.id}">${st.completed?'✓':'○'}</button></div>`).join('')}${giant?'':`<div class="actions wrap"><button class="ghost compact" data-addset="${e.id}">+ Sett</button><button type="button" class="ghost compact" data-removeset="${e.id}" ${e.sets.length<=1?'disabled':''}>− Siste sett</button></div>`}<label class="exercise-comment">Kommentar til øvelsen<textarea data-ex-comment="${e.id}" placeholder="F.eks. god kontroll, skulderen kjentes bra, tempo brøt på siste sett …">${esc(e.comment||'')}</textarea></label></div>`}).join('')}</div><div class="card">${giant?'':'<button class="ghost" id="addExercise">+ Engangsøvelse</button>'}<label>Øktnotat<textarea id="workoutNotes" placeholder="Hvordan føltes økten?">${esc(a.notes||'')}</textarea></label><div class="grid2"><button class="danger" id="cancelWorkout">Avbryt</button><button class="primary" id="finishWorkout">Lagre økt</button></div></div>`;
+  el.innerHTML=`${giantPanel}${state.timer?`<div class="timer"><span>Pause</span><strong id="timerValue">0:00</strong><button class="ghost compact" id="stopTimer">Stopp</button></div>`:''}<div class="card hero"><div><span class="eyebrow">${esc(profile().name)}</span><h2>${esc(a.name)}</h2><p class="muted small">Startet ${fmtDate(a.startedAt)}</p></div><div class="right"><div class="muted small">Ekstern kg-volum</div><strong id="workoutVolume">${Math.round(volume(a)).toLocaleString('nb-NO')} kg</strong></div></div><div id="workoutExerciseList">${!a.exercises.length&&isFree?'<div class="card empty"><h3>Velg din første øvelse</h3><p>Trykk «+ Legg til øvelse» for å bygge økten mens du trener.</p></div>':''}${a.exercises.map(e=>{const sug=progressionSuggestion(e),choices=activeExerciseChoices(e),lc=lastComment(e.name),bw=isBodyweightExercise(e);return`<div class="card workout-exercise reorder-item" data-reorder-id="${e.id}" ${giant&&e.id!==giant.exercise.id?'hidden':''}><div class="row wrap"><div class="reorder-title">${giant?'':`<button type="button" class="drag-handle" aria-label="Dra for å endre rekkefølge">☰</button>`}<div><div class="row wrap exercise-header-row"><h3>${esc(e.name)}</h3><button type="button" class="ghost compact" data-ex-history="${e.id}">Historikk</button></div><div class="meta">${esc(e.targetReps||'')}${e.tempo?` · Tempo ${esc(e.tempo)}`:''}${e.notes?` · ${esc(e.notes)}`:''}${bw?' · Kroppsvekt':''}</div></div></div>${giant?'':`<div class="actions"><button type="button" class="ghost compact" data-move-up="${e.id}" aria-label="Flytt øvelsen opp">↑</button><button type="button" class="ghost compact" data-move-down="${e.id}" aria-label="Flytt øvelsen ned">↓</button><button class="text-danger" data-remove="${e.id}">Fjern</button></div>`}</div><label class="variant">Bytt øvelse<select data-variant="${e.id}">${choices.map(x=>`<option value="${esc(x)}" ${normalizedName(x)===normalizedName(e.name)?'selected':''}>${esc(x)}</option>`).join('')}<option value="__bank__">Velg fra øvelsesbanken…</option></select></label>${lastSummary(e.name)?`<div class="last highlight">Sist: ${esc(lastSummary(e.name))}</div>`:''}${lc?`<div class="last-comment"><strong>Kommentar sist:</strong> ${esc(lc)}</div>`:''}${sug?`<div class="suggestion"><strong>${esc(sug.title)}</strong><br>${esc(sug.detail)}</div>`:''}${bw?`<div class="set-head bw"><span>#</span><span>Type</span><span>kg</span><span>reps</span><span>RIR</span><span>✓</span></div>`:`<div class="set-head"><span>#</span><span>kg</span><span>reps</span><span>RIR</span><span>✓</span></div>`}${e.sets.map((st,i)=>bw?`<div class="set-row bw" ${giant&&e.id===giant.exercise.id&&i!==giant.round-1?'hidden':''}><span>${i+1}</span><select data-e="${e.id}" data-s="${st.id}" data-k="loadType"><option value="bw" ${inferredLoadType(st,e)==='bw'?'selected':''}>KV</option><option value="bw_plus" ${inferredLoadType(st,e)==='bw_plus'?'selected':''}>+kg</option><option value="bw_assist" ${inferredLoadType(st,e)==='bw_assist'?'selected':''}>−kg</option></select><input inputmode="decimal" data-e="${e.id}" data-s="${st.id}" data-k="weight" value="${inferredLoadType(st,e)==='bw'?'':esc(st.weight)}" placeholder="${inferredLoadType(st,e)==='bw'?'—':'kg'}" ${inferredLoadType(st,e)==='bw'?'disabled':''}><input inputmode="numeric" data-e="${e.id}" data-s="${st.id}" data-k="reps" value="${esc(st.reps)}"><input inputmode="decimal" data-e="${e.id}" data-s="${st.id}" data-k="rir" value="${esc(st.rir)}"><button class="check ${st.completed?'done':''}" data-check-e="${e.id}" data-check-s="${st.id}">${st.completed?'✓':'○'}</button></div>`:`<div class="set-row" ${giant&&e.id===giant.exercise.id&&i!==giant.round-1?'hidden':''}><span>${i+1}</span><input inputmode="decimal" data-e="${e.id}" data-s="${st.id}" data-k="weight" value="${esc(st.weight)}"><input inputmode="numeric" data-e="${e.id}" data-s="${st.id}" data-k="reps" value="${esc(st.reps)}"><input inputmode="decimal" data-e="${e.id}" data-s="${st.id}" data-k="rir" value="${esc(st.rir)}"><button class="check ${st.completed?'done':''}" data-check-e="${e.id}" data-check-s="${st.id}">${st.completed?'✓':'○'}</button></div>`).join('')}${giant?'':`<div class="actions wrap"><button class="ghost compact" data-addset="${e.id}">+ Sett</button><button type="button" class="ghost compact" data-removeset="${e.id}" ${e.sets.length<=1?'disabled':''}>− Siste sett</button></div>`}<label class="exercise-comment">Kommentar til øvelsen<textarea data-ex-comment="${e.id}" placeholder="F.eks. god kontroll, skulderen kjentes bra, tempo brøt på siste sett …">${esc(e.comment||'')}</textarea></label></div>`}).join('')}</div><div class="card">${giant?'':'<button class="ghost" id="addExercise">+ Legg til øvelse</button>'}
+  ${isFree?`<label class="toggle-row"><input type="checkbox" id="saveFreeAsProgram" ${a.saveAsProgram?'checked':''}><span><strong>Lagre også som fast program</strong><small>Valgfritt. Uten avhuking lagres bare treningsresultatene i historikken.</small></span></label>`:''}
+  <label>Øktnotat<textarea id="workoutNotes" placeholder="Hvordan føltes økten?">${esc(a.notes||'')}</textarea></label><div class="grid2"><button class="danger" id="cancelWorkout">Avbryt</button><button class="primary" id="finishWorkout">Lagre økt</button></div></div>`;
   el.querySelectorAll('[data-ex-history]').forEach(b=>b.onclick=()=>{
     const ex=a.exercises.find(x=>x.id===b.dataset.exHistory);
     if(ex)showExerciseHistory(ex.name,a.profileId);
@@ -994,7 +1090,9 @@ function renderWorkout(){
   el.querySelectorAll('[data-e][data-k]').forEach(x=>{const handler=()=>updateSet(x.dataset.e,x.dataset.s,x.dataset.k,x.value);x.oninput=handler;x.onchange=handler;});
   el.querySelectorAll('[data-check-e]').forEach(b=>b.onclick=()=>toggleSet(b.dataset.checkE,b.dataset.checkS));el.querySelectorAll('[data-addset]').forEach(b=>b.onclick=()=>addSet(b.dataset.addset));el.querySelectorAll('[data-remove]').forEach(b=>b.onclick=()=>removeExercise(b.dataset.remove));el.querySelectorAll('[data-removeset]').forEach(b=>b.onclick=()=>removeLastSet(b.dataset.removeset));el.querySelectorAll('[data-move-up],[data-move-down]').forEach(b=>b.onclick=()=>{const i=a.exercises.findIndex(e=>e.id===(b.dataset.moveUp||b.dataset.moveDown)),step=b.dataset.moveUp?-1:1;if(i<0||i+step<0||i+step>=a.exercises.length)return;[a.exercises[i],a.exercises[i+step]]=[a.exercises[i+step],a.exercises[i]];saveState();renderWorkout();});el.querySelectorAll('[data-ex-comment]').forEach(x=>x.oninput=()=>updateExerciseComment(x.dataset.exComment,x.value));
   el.querySelectorAll('[data-variant]').forEach(x=>x.onchange=()=>{const e=a.exercises.find(e=>e.id===x.dataset.variant);if(!e)return;if(x.value==='__bank__'){x.value=e.name;openBankPicker(item=>applyActiveExerciseChoice(e,item.name,item));return;}applyActiveExerciseChoice(e,x.value);});
-  const stop=el.querySelector('#stopTimer');if(stop)stop.onclick=stopTimer;el.querySelector('#workoutNotes').oninput=e=>{a.notes=e.target.value;saveState();};el.querySelector('#cancelWorkout').onclick=()=>{if(confirm('Avbryte pågående økt?')){state.active=null;state.timer=null;saveState();renderAll();}};el.querySelector('#finishWorkout').onclick=finishWorkout;if(el.querySelector('#addExercise'))el.querySelector('#addExercise').onclick=()=>openBankPicker(item=>{const ex={...clone(item),id:uid(),sourceExerciseID:null,originalName:item.name,comment:'',sets:Array.from({length:Number(item.targetSets)||3},()=>newSetForExercise(item,false))};a.exercises.push(ex);saveState();renderWorkout();},{allowCreate:true});if(!giant)enableReorder(el.querySelector('#workoutExerciseList'),'.workout-exercise','.drag-handle',ids=>{const byId=new Map(a.exercises.map(e=>[String(e.id),e]));a.exercises=ids.map(id=>byId.get(String(id))).filter(Boolean);saveState();renderWorkout();});if(state.timer)tickTimer();
+  const saveFreeOption=el.querySelector('#saveFreeAsProgram');
+  if(saveFreeOption)saveFreeOption.onchange=()=>{a.saveAsProgram=saveFreeOption.checked;saveState();};
+  const stop=el.querySelector('#stopTimer');if(stop)stop.onclick=stopTimer;el.querySelector('#workoutNotes').oninput=e=>{a.notes=e.target.value;saveState();};el.querySelector('#cancelWorkout').onclick=()=>{if(confirm('Avbryte pågående økt?')){state.active=null;state.timer=null;saveState();renderAll();}};el.querySelector('#finishWorkout').onclick=finishWorkout;if(el.querySelector('#addExercise'))el.querySelector('#addExercise').onclick=()=>openBankPicker(item=>{const ex=workoutExerciseFromPlan(item);ex.sourceExerciseID=null;a.exercises.push(ex);saveState();renderWorkout();},{allowCreate:true});if(!giant)enableReorder(el.querySelector('#workoutExerciseList'),'.workout-exercise','.drag-handle',ids=>{const byId=new Map(a.exercises.map(e=>[String(e.id),e]));a.exercises=ids.map(id=>byId.get(String(id))).filter(Boolean);saveState();renderWorkout();});if(state.timer)tickTimer();
 }
 function updateWorkoutSummary(){const el=document.querySelector('#workoutVolume');if(el&&state.active)el.textContent=`${Math.round(volume(state.active)).toLocaleString('nb-NO')} kg`;}
 function openAddExercise(){const m=document.querySelector('#modal'),b=document.querySelector('#modalBody');b.innerHTML=`<h3>Engangsøvelse</h3><p class="muted small">Legges bare til i dagens økt og endrer ikke programmalen.</p><div class="stack"><label>Navn<input id="xName" placeholder="F.eks. Face pull"></label><div class="grid2"><label>Sett<input id="xSets" type="number" min="1" value="3"></label><label>Reps<input id="xReps" value="8–12"></label></div><div class="grid2"><label>Tempo<input id="xTempo"></label><label>Pause (sek)<input id="xRest" type="number" min="0" value="120"></label></div><label>RIR / notat<input id="xNotes" value="RIR 1–2"></label><div class="grid2"><button value="cancel" class="ghost">Avbryt</button><button type="button" class="primary" id="saveExtra">Legg til</button></div></div>`;m.showModal();b.querySelector('#saveExtra').onclick=()=>{const name=b.querySelector('#xName').value.trim();if(!name)return toast('Skriv navn på øvelsen');const n=Math.max(1,+b.querySelector('#xSets').value||3);state.active.exercises.push({id:uid(),name,originalName:name,targetReps:b.querySelector('#xReps').value.trim(),tempo:b.querySelector('#xTempo').value.trim(),restSeconds:Math.max(0,+b.querySelector('#xRest').value||0),notes:b.querySelector('#xNotes').value.trim(),comment:'',alternatives:[],sets:Array.from({length:n},()=>({id:uid(),weight:'',reps:'',rir:'',completed:false}))});saveState();m.close();renderWorkout();};}
@@ -1199,4 +1297,4 @@ document.addEventListener('click',e=>{
     p.closest('.reaction-area')?.querySelector('[data-react-toggle]')?.setAttribute('aria-expanded','false');
   });
 });
-document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.tab)));document.querySelector('#installHelpBtn').addEventListener('click',installHelp);if('serviceWorker' in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js?v=2.7.7').catch(()=>{}));renderAll();initCloud().then(()=>renderAll());
+document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.tab)));document.querySelector('#installHelpBtn').addEventListener('click',installHelp);if('serviceWorker' in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js?v=2.7.8').catch(()=>{}));renderAll();initCloud().then(()=>renderAll());

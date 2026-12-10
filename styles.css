@@ -152,3 +152,19 @@ body.is-reordering{touch-action:none!important;user-select:none;-webkit-user-sel
 .exercise-history-entry{border-top:1px solid var(--line);padding:13px 0}
 .exercise-history-entry:first-of-type{margin-top:8px}
 .exercise-history-entry .history-set{padding:4px 0}
+
+/* 2.7.8: sammenleggbare programgrupper og kortfattet øktvalg */
+.program-group{padding:0!important;overflow:hidden}
+.program-group>summary,.program-tools>summary{cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px;min-height:52px}
+.program-group>summary::-webkit-details-marker,.program-tools>summary::-webkit-details-marker{display:none}
+.program-group>summary:after,.program-tools>summary:after{content:'⌄';font-size:20px;color:var(--muted);margin-left:4px}
+.program-group[open]>summary:after,.program-tools[open]>summary:after{transform:rotate(180deg)}
+.program-group>p{padding:0 16px;margin:0 0 12px}
+.program-compact-item{margin:0 12px 10px;padding:12px;border-radius:13px;border:1px solid var(--line);background:var(--card2)}
+.program-compact-item .row.wrap{align-items:center;justify-content:space-between}
+.program-compact-item p{margin:4px 0 0}
+.program-exercise-details{margin-top:9px;border-top:1px solid var(--line);padding-top:9px}
+.program-exercise-details>summary{cursor:pointer;color:var(--muted);font-size:13px;padding:8px 0}
+.program-exercise-details>.exercise{margin-top:8px}
+.program-tools[open]{padding-bottom:16px}
+.program-tools[open]>.exercise-bank-card,.program-tools[open]>.program-tool-grid{margin:12px}
